@@ -1,6 +1,6 @@
 # /// script
-# requires-python = ">=3.11"
-# dependencies = ["httpx>=0.27", "opencc-python-reimplemented>=0.1.7"]
+# requires-python = ">=3.11,<3.15"
+# dependencies = ["httpx>=0.27", "opencc-python-reimplemented>=0.1.7", "faster-whisper>=1.1", "av<16"]
 # ///
 """離線測試，不會呼叫付費服務。用法：uv run probe/test_probe.py"""
 import os
@@ -50,7 +50,7 @@ class ProbeTest(unittest.TestCase):
         post = {"shortCode": "A", "type": "Video", "videoUrl": CDN + "/v.mp4", "displayUrl": CDN + "/c.jpg"}
         result = probe.process(fake_client(post), "https://www.instagram.com/reel/A/", self.out)
         self.assertEqual(result["errors"], {})
-        self.assertEqual(result["scribe"][0]["text"], "這個 hook 很重要")
+        self.assertEqual(result["transcripts"][0]["text"], "這個 hook 很重要")
         self.assertEqual(result["one_key"]["text"], "內容策略")
         self.assertEqual(result["images"], [])
         self.assertIn("這個 hook 很重要", probe.report([result]))
@@ -60,7 +60,7 @@ class ProbeTest(unittest.TestCase):
             {"displayUrl": CDN + "/1.jpg"}, {"videoUrl": CDN + "/2.mp4", "displayUrl": CDN + "/2.jpg"}]}
         result = probe.process(fake_client(post), "https://www.instagram.com/p/B/", self.out)
         self.assertEqual(result["images"], ["B-01.jpg"])
-        self.assertEqual(len(result["scribe"]), 1)
+        self.assertEqual(len(result["transcripts"]), 1)
         self.assertNotIn("one_key", result)
 
     def test_missing_post_and_bad_media_host_are_reported(self):

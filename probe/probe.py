@@ -1,12 +1,13 @@
 # /// script
-# requires-python = ">=3.11"
-# dependencies = ["httpx>=0.27", "opencc-python-reimplemented>=0.1.7"]
+# requires-python = ">=3.11,<3.15"
+# dependencies = ["httpx>=0.27", "opencc-python-reimplemented>=0.1.7", "faster-whisper>=1.1", "av<16"]
 # ///
-"""可行性測試：IG 連結 -> 逐字稿／輪播圖，並比較兩種轉錄做法。
+"""可行性測試：IG 連結 -> 逐字稿／輪播圖，並比較不同轉錄做法。
 
-用法：uv run --env-file .env probe/probe.py links.txt
+用法：uv run --env-file .env probe/probe.py links.txt --local
 """
 import argparse
+import functools
 import json
 import os
 import re
@@ -24,6 +25,7 @@ SCRAPER = "apify~instagram-scraper"
 ONE_KEY = "tubetext~instagram-reels-transcript"
 SCRIBE = "https://api.elevenlabs.io/v1/speech-to-text"
 MEDIA_HOSTS = ("cdninstagram.com", "fbcdn.net")
+LABELS = {"scribe": "ElevenLabs Scribe", "local": "本機 Whisper"}
 MAX_MEDIA_BYTES = 300 * 1024 * 1024
 # 只轉字形，不改用詞，避免動到講者原本的說法
 to_traditional = OpenCC("s2tw").convert
@@ -86,19 +88,47 @@ def download(client, url, path):
                 file.write(chunk)
 
 
-def scribe(client, url):
+def scribe(client, path):
+    with open(path, "rb") as file:
+        response = client.post(
+            SCRIBE,
+            headers={"xi-api-key": os.environ["ELEVENLABS_API_KEY"]},
+            data={"model_id": "scribe_v3", "tag_audio_events": "false"},
+            files={"file": ("media.mp4", file, "video/mp4")},
+            timeout=600,
+        )
+    data = check(response).json()
+    return data.get("text", ""), data.get("language_code")
+
+
+@functools.cache
+def load_whisper(name):
+    from faster_whisper import WhisperModel
+    return WhisperModel(name, device="cpu", compute_type="int8")
+
+
+def whisper(name, path):
+    # vad_filter 先濾掉沒人說話的片段，減少 Whisper 憑空生字
+    segments, info = load_whisper(name).transcribe(str(path), vad_filter=True)
+    return "".join(segment.text for segment in segments).strip(), info.language
+
+
+def transcribe_video(client, result, number, url, local_model):
     with tempfile.TemporaryDirectory() as folder:  # 轉完就刪除影片
         path = Path(folder) / "media.mp4"
-        download(client, url, path)
-        with open(path, "rb") as file:
-            response = client.post(
-                SCRIBE,
-                headers={"xi-api-key": os.environ["ELEVENLABS_API_KEY"]},
-                data={"model_id": "scribe_v3", "tag_audio_events": "false"},
-                files={"file": ("media.mp4", file, "video/mp4")},
-                timeout=600,
-            )
-    return check(response).json()
+        if not attempt(result, f"download{number}", lambda: download(client, url, path) or True):
+            return
+        methods = {}
+        if os.environ.get("ELEVENLABS_API_KEY"):
+            methods["scribe"] = lambda: scribe(client, path)
+        if local_model:
+            methods["local"] = lambda: whisper(local_model, path)
+        for name, method in methods.items():
+            value = attempt(result, f"{name}{number}", method)
+            if value:
+                raw, language = value
+                result["transcripts"].append({"method": name, "video": number, "language": language,
+                                              "raw": raw, "text": to_traditional(raw)})
 
 
 def attempt(result, name, action):
@@ -113,7 +143,7 @@ def attempt(result, name, action):
     return value
 
 
-def process(client, link, out):
+def process(client, link, out, local_model=None):
     shortcode, url = parse_link(link)
     result = {"url": url, "shortcode": shortcode, "errors": {}, "seconds": {}}
     items = attempt(result, "scrape", lambda: run_actor(
@@ -126,7 +156,7 @@ def process(client, link, out):
 
     videos, images = collect_media(post)
     result.update(type=post.get("type"), owner=post.get("ownerUsername"),
-                  caption=post.get("caption") or "", videos=len(videos), images=[], scribe=[])
+                  caption=post.get("caption") or "", videos=len(videos), images=[], transcripts=[])
 
     for number, image in enumerate(images, 1):
         path = out / f"{shortcode}-{number:02}.jpg"
@@ -134,14 +164,7 @@ def process(client, link, out):
             result["images"].append(path.name)
 
     for number, video in enumerate(videos, 1):
-        data = attempt(result, f"scribe{number}", lambda: scribe(client, video))
-        if data:
-            result["scribe"].append({
-                "raw": data.get("text", ""),
-                "text": to_traditional(data.get("text", "")),
-                "language": data.get("language_code"),
-                "duration": data.get("audio_duration_secs"),
-            })
+        transcribe_video(client, result, number, video, local_model)
 
     if videos and not post.get("childPosts"):
         rows = attempt(result, "one_key", lambda: run_actor(
@@ -163,10 +186,11 @@ def report(results):
         lines += [f"耗時（秒）：{r['seconds']}", ""]
         if r.get("caption"):
             lines += ["### 貼文文案", "", r["caption"], ""]
-        for number, item in enumerate(r.get("scribe", []), 1):
-            lines += [f"### 做法一：Scribe 影片 {number}（{item['language']}）", "", item["text"] or "（無語音）", ""]
+        for item in r.get("transcripts", []):
+            lines += [f"### {LABELS[item['method']]}，影片 {item['video']}（{item['language']}）", "",
+                      item["text"] or "（無語音）", ""]
         if "one_key" in r:
-            lines += [f"### 做法二：只用 Apify（{r['one_key']['status']}）", "", r["one_key"]["text"] or "（無文字）", ""]
+            lines += [f"### 只用 Apify（{r['one_key']['status']}）", "", r["one_key"]["text"] or "（無文字）", ""]
         lines += [f"![{name}]({name})" for name in r.get("images", [])] + [""]
     return "\n".join(lines)
 
@@ -176,11 +200,12 @@ def main():
     parser.add_argument("links", type=Path, help="每行一個 IG 連結")
     parser.add_argument("--out", type=Path, default=Path("out"))
     parser.add_argument("--limit", type=int, default=20, help="最多處理幾支，避免意外花費")
+    parser.add_argument("--local", nargs="?", const="large-v3-turbo", metavar="MODEL",
+                        help="加上本機 Whisper 轉錄")
     args = parser.parse_args()
 
-    missing = [k for k in ("APIFY_TOKEN", "ELEVENLABS_API_KEY") if not os.environ.get(k)]
-    if missing:
-        sys.exit(f"缺少金鑰：{', '.join(missing)}，請填在 .env")
+    if not os.environ.get("APIFY_TOKEN"):
+        sys.exit("缺少 APIFY_TOKEN，請填在 .env")
 
     links = {}
     for line in args.links.read_text(encoding="utf-8").splitlines():
@@ -198,7 +223,7 @@ def main():
     with httpx.Client(follow_redirects=False) as client:
         for number, link in enumerate(list(links.values())[:args.limit], 1):
             print(f"[{number}/{min(len(links), args.limit)}] {link}")
-            results.append(process(client, link, args.out))
+            results.append(process(client, link, args.out, args.local))
             # 每支都存檔，中途失敗也不會白花錢
             (args.out / "results.json").write_text(
                 json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
