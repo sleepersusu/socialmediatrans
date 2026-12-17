@@ -32,6 +32,11 @@ export function d1Store(db: D1Database, encryptionKey: string): Store {
       ).bind(userId, day, limit).run();
       return meta.changes === 1;
     },
+    async addWhisperSeconds(day, seconds) {
+      await db.prepare(
+        "INSERT INTO whisper_usage (day, seconds) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET seconds = seconds + excluded.seconds",
+      ).bind(day, seconds).run();
+    },
     async getApifyToken(userId) {
       const row = await db.prepare("SELECT apify_token FROM users WHERE id = ?").bind(userId).first<{ apify_token: string | null }>();
       return row?.apify_token ? decryptSecret(row.apify_token, encryptionKey, userId) : null;

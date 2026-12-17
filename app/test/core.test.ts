@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decryptSecret, encryptSecret, hashPassword, verifyPassword } from "../src/crypto";
-import { collectMedia, isMediaUrl, parseLink, UserError } from "../src/instagram";
+import { apifyQuota, collectMedia, isMediaUrl, parseLink, UserError } from "../src/instagram";
 import { type Result, type Store, transcribeInstagram } from "../src/service";
 
 const CDN = "https://scontent.cdninstagram.com";
@@ -26,6 +26,7 @@ function memoryStore(token: string | null = "apify_api_test") {
       return true;
     },
     async getApifyToken() { return token; },
+    async addWhisperSeconds(day, seconds) { usage.set(`whisper/${day}`, (usage.get(`whisper/${day}`) ?? 0) + seconds); },
   };
   return { store, items, usage };
 }
@@ -48,7 +49,7 @@ function deps(post: object, extra: Partial<Parameters<typeof transcribeInstagram
   return {
     calls, memory,
     deps: { store: memory.store, fetcher: fakeFetch(post, calls), dailyLimit: 100, now: () => Date.UTC(2026, 11, 17),
-      transcribe: async () => ({ text: "这个 hook 很重要", language: "zh" }), ...extra },
+      transcribe: async () => ({ text: "这个 hook 很重要", language: "zh", seconds: 42 }), ...extra },
   };
 }
 
@@ -76,6 +77,17 @@ describe("media", () => {
   });
 });
 
+describe("apifyQuota", () => {
+  it("converts remaining credit to posts", async () => {
+    const fetcher = (async () => Response.json({ data: { limits: { maxMonthlyUsageUsd: 5 }, current: { monthlyUsageUsd: 0.19 },
+      monthlyUsageCycle: { endAt: "2027-01-16T23:59:59.999Z" } } })) as unknown as typeof fetch;
+    expect(await apifyQuota("t", fetcher)).toEqual({ usedUsd: 0.19, limitUsd: 5, remainingPosts: 1781, resetsAt: "2027-01-16T23:59:59.999Z" });
+  });
+  it("returns null when Apify refuses", async () => {
+    expect(await apifyQuota("t", (async () => new Response("", { status: 401 })) as unknown as typeof fetch)).toBeNull();
+  });
+});
+
 describe("crypto", () => {
   it("verifies passwords", async () => {
     const stored = await hashPassword("correct horse");
@@ -97,6 +109,12 @@ describe("transcribeInstagram", () => {
     expect(outcome).toMatchObject({ kind: "done", cached: false, result: { owner: "me", caption: "cap", transcripts: [{ text: "這個 hook 很重要" }] } });
     expect(calls).toContain(`${CDN}/a.mp4`);
     expect(calls).not.toContain(`${CDN}/v.mp4`);
+  });
+
+  it("records transcribed minutes for the shared quota", async () => {
+    const { deps: d, memory } = deps(reel);
+    await transcribeInstagram(d, "u1", "https://www.instagram.com/reel/A/");
+    expect(memory.usage.get("whisper/2026-12-17")).toBe(42);
   });
 
   it("returns cached results without charging again", async () => {

@@ -27,6 +27,7 @@ export interface Store {
   releaseItem(userId: string, shortcode: string): Promise<void>;
   incrementUsage(userId: string, day: string, limit: number): Promise<boolean>;
   getApifyToken(userId: string): Promise<string | null>;
+  addWhisperSeconds(day: string, seconds: number): Promise<void>;
 }
 
 export interface Deps {
@@ -56,7 +57,7 @@ export async function transcribeInstagram(deps: Deps, userId: string, link: stri
     if (!(await deps.store.incrementUsage(userId, day, deps.dailyLimit))) {
       throw new UserError(`今天已達 ${deps.dailyLimit} 篇的上限，明天再試`);
     }
-    const result = await build(deps, token, url, shortcode);
+    const result = await build(deps, token, url, shortcode, day);
     await deps.store.saveItem(userId, shortcode, result, deps.now?.() ?? Date.now());
     return { kind: "done", result, cached: false };
   } catch (error) {
@@ -65,7 +66,7 @@ export async function transcribeInstagram(deps: Deps, userId: string, link: stri
   }
 }
 
-async function build(deps: Deps, token: string, url: string, shortcode: string): Promise<Result> {
+async function build(deps: Deps, token: string, url: string, shortcode: string, day: string): Promise<Result> {
   const post = await scrapePost(token, url, shortcode, deps.fetcher);
   const { videos, images } = collectMedia(post);
   const result: Result = {
@@ -82,7 +83,9 @@ async function build(deps: Deps, token: string, url: string, shortcode: string):
     }
     // 有獨立聲音檔就用它：檔案小，也避免影片檔沒有聲音
     const { bytes } = await downloadMedia(video.audioUrl ?? video.videoUrl, LIMITS.mediaBytes, deps.fetcher);
-    const transcription = normalizeChinese(await deps.transcribe(bytes));
+    const raw = await deps.transcribe(bytes);
+    if (raw.seconds) await deps.store.addWhisperSeconds(day, raw.seconds);
+    const transcription = normalizeChinese(raw);
     if (transcription.text) result.transcripts.push({ video: number, ...transcription });
     else result.notes.push(`影片 ${number} 沒有偵測到說話內容，可能只有配樂`);
   }

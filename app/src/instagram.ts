@@ -2,7 +2,33 @@
 const APIFY_SCRAPER = "https://api.apify.com/v2/acts/apify~instagram-scraper/run-sync-get-dataset-items?timeout=120";
 const MEDIA_HOSTS = ["cdninstagram.com", "fbcdn.net"];
 
-export class UserError extends Error {} // 可以直接顯示給使用者的錯誤
+export class UserError extends Error {}
+
+// Apify 免費方案的公開單價，用來把剩餘金額換算成篇數
+export const APIFY_USD_PER_POST = 0.0027;
+
+export interface ApifyQuota {
+  usedUsd: number;
+  limitUsd: number;
+  remainingPosts: number;
+  resetsAt: string;
+}
+
+export async function apifyQuota(token: string, fetcher: typeof fetch = fetch): Promise<ApifyQuota | null> {
+  const response = await fetcher("https://api.apify.com/v2/users/me/limits", { headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) return null;
+  const { data } = (await response.json()) as {
+    data?: { limits?: { maxMonthlyUsageUsd?: number }; current?: { monthlyUsageUsd?: number }; monthlyUsageCycle?: { endAt?: string } };
+  };
+  const limitUsd = data?.limits?.maxMonthlyUsageUsd;
+  const usedUsd = data?.current?.monthlyUsageUsd;
+  if (limitUsd === undefined || usedUsd === undefined) return null;
+  return {
+    usedUsd, limitUsd,
+    remainingPosts: Math.max(0, Math.floor((limitUsd - usedUsd) / APIFY_USD_PER_POST)),
+    resetsAt: data?.monthlyUsageCycle?.endAt ?? "",
+  };
+} // 可以直接顯示給使用者的錯誤
 
 export function parseLink(text: string) {
   let url: URL;

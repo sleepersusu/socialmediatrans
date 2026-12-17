@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler, getMcpAuthContext } from "agents/mcp/server";
 import { env } from "cloudflare:workers";
 import { z } from "zod";
-import { downloadMedia, UserError } from "./instagram";
+import { apifyQuota, downloadMedia, UserError } from "./instagram";
 import { type Result, transcribeInstagram } from "./service";
 import { d1Store } from "./store";
 import { workersAiWhisper } from "./transcribe";
@@ -61,15 +61,18 @@ function createServer() {
       const userId = String(getMcpAuthContext()?.props.userId ?? "");
       if (!userId) return { isError: true, content: [{ type: "text", text: "請重新登入連接器" }] };
       try {
+        const store = d1Store(env.DB, env.ENCRYPTION_KEY);
         const outcome = await transcribeInstagram({
-          store: d1Store(env.DB, env.ENCRYPTION_KEY),
+          store,
           transcribe: workersAiWhisper(env.AI),
           dailyLimit: Number(env.DAILY_LIMIT),
         }, userId, url);
         if (outcome.kind === "processing") {
           return { content: [{ type: "text", text: "這篇正在處理中，請 1–2 分鐘後再貼一次同一個連結，不會重複扣額度。" }] };
         }
-        const text = formatResult(outcome.result, outcome.cached);
+        let text = formatResult(outcome.result, outcome.cached);
+        const quota = await store.getApifyToken(userId).then((token) => (token ? apifyQuota(token) : null)).catch(() => null);
+        if (quota) text += `\n\n---\nApify 本月約剩 ${quota.remainingPosts} 篇（已用 $${quota.usedUsd.toFixed(2)} / $${quota.limitUsd}）`;
         return { content: [{ type: "text", text }, ...(await imageContent(outcome.result.images))] };
       } catch (error) {
         if (error instanceof UserError) return { isError: true, content: [{ type: "text", text: error.message }] };

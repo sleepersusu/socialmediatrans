@@ -1,10 +1,14 @@
 // 設定網站：註冊、登入、Apify 金鑰、授權 Claude 連接器
 import { AuthorizationError, CimdFetchError, type ConsentDescription, type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
-import { encryptSecret, hashPassword, randomToken, sha256, verifyPassword } from "./crypto";
+import { decryptSecret, encryptSecret, hashPassword, randomToken, sha256, verifyPassword } from "./crypto";
+import { apifyQuota } from "./instagram";
 
 type WebEnv = Env & { OAUTH_PROVIDER: OAuthHelpers };
 const SESSION_COOKIE = "__Host-session";
 const SESSION_DAYS = 30;
+// Workers AI 每天免費 10,000 neurons；Whisper turbo 每分鐘約 46.6 neurons（依官方單價換算）
+const WHISPER_FREE_MINUTES = 214;
+const taipeiDate = (iso: string) => new Date(iso).toLocaleDateString("zh-TW", { timeZone: "Asia/Taipei", month: "long", day: "numeric" });
 export const SCOPE = "mcp:use";
 
 const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
@@ -106,6 +110,15 @@ async function settings(request: Request, env: Env, user: { id: string; email: s
   const today = new Date().toISOString().slice(0, 10);
   const usage = await env.DB.prepare("SELECT count FROM usage WHERE user_id = ? AND day = ?").bind(user.id, today).first<{ count: number }>();
   const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE user_id = ? AND status = 'done'").bind(user.id).first<{ n: number }>();
+  const whisper = await env.DB.prepare("SELECT seconds FROM whisper_usage WHERE day = ?").bind(today).first<{ seconds: number }>();
+  const whisperMinutes = Math.round((whisper?.seconds ?? 0) / 60);
+  const sealed = await env.DB.prepare("SELECT apify_token FROM users WHERE id = ?").bind(user.id).first<{ apify_token: string | null }>();
+  const quota = sealed?.apify_token
+    ? await decryptSecret(sealed.apify_token, env.ENCRYPTION_KEY, user.id).then((token) => apifyQuota(token)).catch(() => null)
+    : null;
+  const apifyLine = !sealed?.apify_token ? "尚未設定 Apify 金鑰"
+    : quota ? `本月約剩 <strong>${quota.remainingPosts} 篇</strong>（已用 $${quota.usedUsd.toFixed(2)} / $${quota.limitUsd}，${escape(taipeiDate(quota.resetsAt))}後重置）`
+    : "暫時查不到 Apify 用量";
   return page("設定", `<h1>設定</h1><p>登入身分：${escape(user.email)}</p>
 ${message ? `<p class="ok">${escape(message)}</p>` : ""}${error ? `<p class="error">${escape(error)}</p>` : ""}
 <h2>1. Apify 金鑰</h2>
@@ -123,8 +136,10 @@ ${message ? `<p class="ok">${escape(message)}</p>` : ""}${error ? `<p class="err
 <li>在同一頁連上 Notion</li>
 <li>之後在 Claude（手機也可以）貼 IG 連結，例如：「幫我轉這篇，整理到我的腳本方法」</li></ol>
 <p>Claude 免費版只能新增 1 個自訂連接器。</p>
-<h2>3. 用量</h2>
-<div class="box">今天：${usage?.count ?? 0} / ${escape(env.DAILY_LIMIT)} 篇<br>累計已轉：${total?.n ?? 0} 篇</div>
+<h2>3. 額度</h2>
+<div class="box"><strong>抓 IG（你的 Apify）</strong><br>${apifyLine}</div>
+<div class="box"><strong>轉文字（全站共用）</strong><br>今天已用約 ${whisperMinutes} / ${WHISPER_FREE_MINUTES} 分鐘，每天早上 8 點重置（估算值）</div>
+<div class="box"><strong>你的每日上限</strong><br>今天：${usage?.count ?? 0} / ${escape(env.DAILY_LIMIT)} 篇<br>累計已轉：${total?.n ?? 0} 篇</div>
 <h2>帳號</h2>
 <form method="post" action="/logout"><button class="secondary">登出</button></form>
 <form method="post" action="/settings/delete"><p>刪除帳號會一併刪除金鑰和所有逐字稿，無法復原。</p>
