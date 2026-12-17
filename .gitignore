@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+node_modules/
+.DS_Store
+# 測試用連結與結果，不公開
+links.txt
+out/
