@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "socialmediatrans",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // global_fetch_strictly_public：讓 Claude 以網址識別自己（CIMD）時，不能被導向內部網址
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "d1_databases": [{ "binding": "DB", "database_name": "socialmediatrans", "migrations_dir": "migrations" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "ai": { "binding": "AI", "remote": true },
+  "vars": {
+    // 部署後改成正式網址，例如 https://socialmediatrans.<帳號>.workers.dev/mcp
+    "MCP_RESOURCE": "http://localhost:8787/mcp",
+    "DAILY_LIMIT": "100"
+  },
+  "observability": { "enabled": true }
+}

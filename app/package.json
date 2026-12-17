@@ -1,0 +1,32 @@
+{
+  "name": "app",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "check": "wrangler types && tsc",
+    "db:local": "wrangler d1 migrations apply socialmediatrans --local",
+    "db:remote": "wrangler d1 migrations apply socialmediatrans --remote"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.4.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "agents": "^0.37.0",
+    "opencc-js": "^1.4.2",
+    "zod": "^4.6.7"
+  },
+  "private": true,
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261214.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.175.0"
+  }
+}
