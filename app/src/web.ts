@@ -14,7 +14,7 @@ function page(title: string, body: string, init: ResponseInit = {}) {
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https:; frame-ancestors 'none'");
   headers.set("X-Frame-Options", "DENY");
-  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("Referrer-Policy", "same-origin"); // no-referrer 會讓瀏覽器送出 Origin: null，表單就過不了來源檢查
   return new Response(`<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}｜IG 轉文字</title>
 <style>
