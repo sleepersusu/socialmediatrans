@@ -37,4 +37,4 @@ npx wrangler secret put ENCRYPTION_KEY                # openssl rand -base64 32
 npx wrangler secret put INVITE_CODE
 ```
 
-部署後把 `wrangler.jsonc` 的 `MCP_RESOURCE` 改成 `https://<網址>/mcp`，再部署一次。`ENCRYPTION_KEY` 一旦設定就不能更換，否則已存的金鑰無法解密。
+`wrangler.jsonc` 的 `MCP_RESOURCE` 必須是正式網址加 `/mcp`（目前是 https://socialmediatrans.salufil.workers.dev/mcp），本機開發時由 `.dev.vars` 覆寫。`ENCRYPTION_KEY` 一旦設定就不能更換，否則已存的金鑰無法解密。

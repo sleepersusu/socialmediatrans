@@ -9,8 +9,8 @@
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
   "ai": { "binding": "AI", "remote": true },
   "vars": {
-    // 部署後改成正式網址，例如 https://socialmediatrans.<帳號>.workers.dev/mcp
-    "MCP_RESOURCE": "http://localhost:8787/mcp",
+    // 本機開發時用 .dev.vars 覆寫成 http://localhost:8787/mcp
+    "MCP_RESOURCE": "https://socialmediatrans.salufil.workers.dev/mcp",
     "DAILY_LIMIT": "100"
   },
   "observability": { "enabled": true }
