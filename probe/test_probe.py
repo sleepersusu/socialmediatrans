@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import httpx
 
@@ -37,6 +38,9 @@ class ProbeTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.out = Path(folder.name)
+        patcher = mock.patch.object(probe, "has_audio", return_value=True)
+        self.has_audio = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_parse_link(self):
         self.assertEqual(probe.parse_link("https://www.instagram.com/reels/Ab-1_/?igsh=x"),
@@ -54,6 +58,19 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(result["one_key"]["text"], "內容策略")
         self.assertEqual(result["images"], [])
         self.assertIn("這個 hook 很重要", probe.report([result]))
+
+    def test_silent_video_is_not_transcribed(self):
+        self.has_audio.return_value = False
+        post = {"shortCode": "S", "type": "Video", "videoUrl": CDN + "/v.mp4"}
+        result = probe.process(fake_client(post), "https://www.instagram.com/p/S/", self.out)
+        self.assertEqual((result["silent_videos"], result["transcripts"], result["errors"]), ([1], [], {}))
+        self.assertIn("沒有取得聲音", probe.report([result]))
+
+    def test_separate_audio_file_is_used(self):
+        self.has_audio.side_effect = [False, True]
+        post = {"shortCode": "T", "type": "Video", "videoUrl": CDN + "/v.mp4", "audioUrl": CDN + "/a.mp4"}
+        result = probe.process(fake_client(post), "https://www.instagram.com/p/T/", self.out)
+        self.assertEqual((len(result["transcripts"]), result["silent_videos"]), (1, []))
 
     def test_mixed_carousel(self):
         post = {"shortCode": "B", "type": "Sidecar", "childPosts": [

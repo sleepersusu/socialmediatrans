@@ -44,11 +44,11 @@ def parse_link(text):
 
 
 def collect_media(post):
-    """回傳 (影片網址, 圖片網址)，支援影片和圖片混合的輪播。"""
+    """回傳 ([(影片網址, 聲音網址)], 圖片網址)，支援影片和圖片混合的輪播。"""
     videos, images = [], []
     for part in post.get("childPosts") or [post]:
         if part.get("videoUrl"):
-            videos.append(part["videoUrl"])
+            videos.append((part["videoUrl"], part.get("audioUrl")))
         elif part.get("displayUrl"):
             images.append(part["displayUrl"])
     return videos, images
@@ -108,15 +108,29 @@ def load_whisper(name):
 
 
 def whisper(name, path):
-    # vad_filter 先濾掉沒人說話的片段，減少 Whisper 憑空生字
-    segments, info = load_whisper(name).transcribe(str(path), vad_filter=True)
+    # vad_filter 濾掉沒人說話的片段；不參考前文可避免同一句不斷重複
+    segments, info = load_whisper(name).transcribe(
+        str(path), vad_filter=True, condition_on_previous_text=False)
     return "".join(segment.text for segment in segments).strip(), info.language
 
 
-def transcribe_video(client, result, number, url, local_model):
+def has_audio(path):
+    import av
+    with av.open(str(path)) as container:
+        return bool(container.streams.audio)
+
+
+def transcribe_video(client, result, number, urls, local_model):
     with tempfile.TemporaryDirectory() as folder:  # 轉完就刪除影片
         path = Path(folder) / "media.mp4"
-        if not attempt(result, f"download{number}", lambda: download(client, url, path) or True):
+        # 有些影片的聲音和畫面是分開的檔案，影片檔沒聲音時改抓聲音檔
+        for kind, url in zip(("download", "audio_download"), urls):
+            if not url or not attempt(result, f"{kind}{number}", lambda: download(client, url, path) or True):
+                continue
+            if attempt(result, f"{kind}{number}_check", lambda: has_audio(path)):
+                break
+        else:
+            result["silent_videos"].append(number)
             return
         methods = {}
         if os.environ.get("ELEVENLABS_API_KEY"):
@@ -136,7 +150,7 @@ def attempt(result, name, action):
     start = time.monotonic()
     try:
         value = action()
-    except (RuntimeError, httpx.HTTPError, ValueError, OSError) as error:
+    except Exception as error:  # 測試時要看到所有失敗，不能中斷整批
         result["errors"][name] = f"{type(error).__name__}: {error}"
         value = None
     result["seconds"][name] = round(time.monotonic() - start, 1)
@@ -156,7 +170,7 @@ def process(client, link, out, local_model=None):
 
     videos, images = collect_media(post)
     result.update(type=post.get("type"), owner=post.get("ownerUsername"),
-                  caption=post.get("caption") or "", videos=len(videos), images=[], transcripts=[])
+                  caption=post.get("caption") or "", videos=len(videos), images=[], transcripts=[], silent_videos=[])
 
     for number, image in enumerate(images, 1):
         path = out / f"{shortcode}-{number:02}.jpg"
@@ -186,6 +200,8 @@ def report(results):
         lines += [f"耗時（秒）：{r['seconds']}", ""]
         if r.get("caption"):
             lines += ["### 貼文文案", "", r["caption"], ""]
+        for number in r.get("silent_videos", []):
+            lines += [f"影片 {number} 沒有取得聲音，無法轉錄。", ""]
         for item in r.get("transcripts", []):
             lines += [f"### {LABELS[item['method']]}，影片 {item['video']}（{item['language']}）", "",
                       item["text"] or "（無語音）", ""]
@@ -219,13 +235,17 @@ def main():
         sys.exit("沒有可處理的連結")
 
     args.out.mkdir(parents=True, exist_ok=True)
-    results = []
+    saved = args.out / "results.json"
+    # 已成功抓取的不重跑，避免重複扣額度
+    results = [r for r in json.loads(saved.read_text(encoding="utf-8")) if "type" in r] if saved.exists() else []
+    done = {r["shortcode"] for r in results}
+    todo = [link for code, link in links.items() if code not in done][:args.limit]
     with httpx.Client(follow_redirects=False) as client:
-        for number, link in enumerate(list(links.values())[:args.limit], 1):
-            print(f"[{number}/{min(len(links), args.limit)}] {link}")
+        for number, link in enumerate(todo, 1):
+            print(f"[{number}/{len(todo)}] {link}")
             results.append(process(client, link, args.out, args.local))
             # 每支都存檔，中途失敗也不會白花錢
-            (args.out / "results.json").write_text(
+            saved.write_text(
                 json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
             (args.out / "report.md").write_text(report(results), encoding="utf-8")
     print(f"完成：{args.out / 'report.md'}")
